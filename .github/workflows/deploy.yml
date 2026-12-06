@@ -20,11 +20,13 @@ jobs:
   build-push:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         service: [api, worker, frontend]
     steps:
       - uses: actions/checkout@v4
-            - name: Debug OIDC claims
+
+      - name: Debug OIDC claims
         run: |
           TOKEN=$(curl -sH "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
           PAYLOAD=$(echo "$TOKEN" | cut -d. -f2 | tr '_-' '/+')
