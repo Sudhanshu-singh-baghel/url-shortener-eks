@@ -1,0 +1,77 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # lets the job request the OIDC token AWS verifies
+  contents: read
+
+env:
+  AWS_REGION: ap-south-1
+  CLUSTER_NAME: url-shortener
+  NAMESPACE: url-shortener
+  ROLE_ARN: arn:aws:iam::473640421165:role/github-actions-url-shortener
+  REGISTRY: 473640421165.dkr.ecr.ap-south-1.amazonaws.com
+
+jobs:
+  build-push:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [api, worker, frontend]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push ${{ matrix.service }}
+        env:
+          SERVICE: ${{ matrix.service }}
+          API_URL: ${{ vars.API_URL }}
+        run: |
+          IMAGE=$REGISTRY/url-shortener-$SERVICE:${{ github.sha }}
+          if [ "$SERVICE" = "frontend" ]; then
+            docker build --build-arg VITE_API_URL="$API_URL" -t $IMAGE ./$SERVICE
+          else
+            docker build -t $IMAGE ./$SERVICE
+          fi
+          docker push $IMAGE
+
+  deploy:
+    needs: build-push
+    if: vars.DEPLOY_TO_EKS == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Connect to the cluster
+        run: aws eks update-kubeconfig --name $CLUSTER_NAME --region $AWS_REGION
+
+      - name: Roll out new images
+        id: rollout
+        run: |
+          TAG=${{ github.sha }}
+          kubectl set image deployment/api api=$REGISTRY/url-shortener-api:$TAG -n $NAMESPACE
+          kubectl set image deployment/worker worker=$REGISTRY/url-shortener-worker:$TAG -n $NAMESPACE
+          kubectl set image deployment/frontend frontend=$REGISTRY/url-shortener-frontend:$TAG -n $NAMESPACE
+          kubectl rollout status deployment/api -n $NAMESPACE --timeout=180s
+          kubectl rollout status deployment/worker -n $NAMESPACE --timeout=180s
+          kubectl rollout status deployment/frontend -n $NAMESPACE --timeout=180s
+
+      - name: Roll back on failure
+        if: failure() && steps.rollout.outcome == 'failure'
+        run: |
+          kubectl rollout undo deployment/api -n $NAMESPACE
+          kubectl rollout undo deployment/worker -n $NAMESPACE
+          kubectl rollout undo deployment/frontend -n $NAMESPACE
